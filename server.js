@@ -15,6 +15,7 @@ const path = require('path');
 const nodemailer = require('nodemailer');
 const jwt = require('jsonwebtoken');
 const db = require('./db');
+const { parseSessionStart } = require('./session-dates');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -24,6 +25,8 @@ const SESSION_CHILD_LIMIT = 450;
 const EVENT_YEAR = 2026;
 // Identical registrations within this many minutes are treated as resubmits.
 const DUPLICATE_WINDOW_MINUTES = 5;
+// Friends and Family registration closes this many hours before the session starts.
+const FNF_REGISTRATION_CLOSE_HOURS = 48;
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
 
 // Admin credentials (in production, use a proper user database)
@@ -159,6 +162,29 @@ async function getSessionsFromDB(type) {
     return result[0].values.map(row => row[0]);
   }
   return [];
+}
+
+// The Friends and Family session is the active session of type 'member'.
+// Its registration closes FNF_REGISTRATION_CLOSE_HOURS before it starts.
+function isFnfRegistrationClosed(sessionName, now = new Date()) {
+  const start = parseSessionStart(sessionName);
+  if (!start) return false; // Can't tell from the name: leave it open.
+  return start.getTime() - now.getTime() <= FNF_REGISTRATION_CLOSE_HOURS * 60 * 60 * 1000;
+}
+
+async function getFnfSessionNames() {
+  const result = await db.exec(
+    `SELECT name FROM sessions WHERE is_active = 1 AND type = ? ORDER BY display_order`,
+    ['member']
+  );
+  return (result.length > 0) ? result[0].values.map(row => row[0]) : [];
+}
+
+// Closed when there is a Friends and Family session and every one is inside
+// the closing window.
+async function isFnfRegistrationClosedNow() {
+  const names = await getFnfSessionNames();
+  return names.length > 0 && names.every(name => isFnfRegistrationClosed(name));
 }
 
 // Email sending functions
@@ -402,8 +428,19 @@ app.get('/general', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'general.html'));
 });
 
-app.get('/member', (req, res) => {
+app.get('/member', async (req, res) => {
+  try {
+    if (await isFnfRegistrationClosedNow()) {
+      return res.redirect('/registration-closed');
+    }
+  } catch (err) {
+    console.error('Error checking Friends and Family registration window:', err);
+  }
   res.sendFile(path.join(__dirname, 'public', 'member.html'));
+});
+
+app.get('/registration-closed', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'registration-closed.html'));
 });
 
 // Login endpoint
@@ -696,6 +733,14 @@ app.post('/api/register/member', async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'This session is not available for member registration'
+      });
+    }
+
+    if (sessionInfo.type === 'member' && isFnfRegistrationClosed(session)) {
+      return res.status(400).json({
+        success: false,
+        registration_closed: true,
+        message: 'Registration for the Friends and Family session is closed. For additional information, please call the church office.'
       });
     }
 

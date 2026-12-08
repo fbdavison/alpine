@@ -104,11 +104,14 @@ A Node.js web application with two registration forms connected to a Postgres da
 
    The script will automatically:
    - Parse session dates and times
-   - Find all registrations for sessions happening in 46-50 hours
+   - Find all registrations for sessions starting 36-60 hours from now (a 24-hour
+     window around 48 hours, so each session gets exactly one reminder from a daily run;
+     don't schedule it more than once a day or people get duplicates)
    - Send personalized reminder emails with the Alpine Village logo
    - Log all activity for monitoring
 
    **Note**: Make sure your `.env` file is properly configured with SMTP settings before running the reminder script.
+   Set `EVENT_TIMEZONE` (e.g. `America/Chicago`) too, so session times are read as the church's local time.
 
 ## Database
 
@@ -155,6 +158,12 @@ Includes all general sessions PLUS:
 Additional fields:
 - Member First Name
 - Member Last Name
+
+Registration for the Friends and Family session closes 48 hours before it starts
+(read from the session's name on the Sessions admin page). After that, `/member`
+redirects to `/registration-closed`, which tells visitors to call the church office,
+and the server rejects new Friends and Family registrations. Set `EVENT_TIMEZONE`
+(e.g. `America/Chicago`) so the cutoff uses the church's local time.
 
 ## Technologies Used
 
