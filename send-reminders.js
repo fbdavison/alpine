@@ -24,6 +24,13 @@ if (fs.existsSync('.env')) {
 
 // Database setup
 const db = require('./db');
+const { parseSessionStart } = require('./session-dates');
+
+// The script runs once a day, so it sends a reminder for every session that
+// starts 36 to 60 hours from now: a 24-hour window centered on 48 hours.
+// Each session falls in exactly one daily run's window.
+const WINDOW_START_HOURS = 36;
+const WINDOW_END_HOURS = 60;
 
 // Email transporter setup
 // Configure via environment variables (either .env file or server environment variables)
@@ -110,75 +117,14 @@ async function sendReminderEmail(registrationData) {
   }
 }
 
-// Parse session string to get date/time
-function parseSessionDateTime(sessionString) {
-  // Example formats:
-  // "Friday, Dec. 9th, 6:00 - 8:30 PM"
-  // "Thursday, December 12th, 2024 6:00 PM - 8:30 PM"
-
-  // Try to extract date components
-  const monthMap = {
-    'jan': 0, 'january': 0,
-    'feb': 1, 'february': 1,
-    'mar': 2, 'march': 2,
-    'apr': 3, 'april': 3,
-    'may': 4,
-    'jun': 5, 'june': 5,
-    'jul': 6, 'july': 6,
-    'aug': 7, 'august': 7,
-    'sep': 8, 'september': 8,
-    'oct': 9, 'october': 9,
-    'nov': 10, 'november': 10,
-    'dec': 11, 'december': 11
-  };
-
-  // Extract month
-  const monthMatch = sessionString.toLowerCase().match(/(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/);
-  if (!monthMatch) return null;
-
-  const month = monthMap[monthMatch[1]];
-
-  // Extract day
-  const dayMatch = sessionString.match(/(\d{1,2})(st|nd|rd|th)/);
-  if (!dayMatch) return null;
-  const day = parseInt(dayMatch[1]);
-
-  // Extract year (default to current year if not found)
-  const yearMatch = sessionString.match(/\b(20\d{2})\b/);
-  const year = yearMatch ? parseInt(yearMatch[1]) : new Date().getFullYear();
-
-  // Extract time (assume first time mentioned is the start time)
-  const timeMatch = sessionString.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-  let hour = 0, minute = 0;
-
-  if (timeMatch) {
-    hour = parseInt(timeMatch[1]);
-    minute = parseInt(timeMatch[2]);
-    const ampm = timeMatch[3].toUpperCase();
-
-    if (ampm === 'PM' && hour !== 12) {
-      hour += 12;
-    } else if (ampm === 'AM' && hour === 12) {
-      hour = 0;
-    }
-  }
-
-  return new Date(year, month, day, hour, minute);
-}
-
 // Main function to send reminders
 async function sendReminders() {
   console.log('Starting reminder email process...');
   console.log('Current time:', new Date().toISOString());
 
-  // Calculate the target time (48 hours from now)
   const now = new Date();
-  const target48HoursOut = new Date(now.getTime() + (48 * 60 * 60 * 1000));
-
-  // We'll send reminders for sessions that are within a window around 48 hours
-  // Window: 46-50 hours from now (4-hour window to account for daily script runs)
-  const windowStart = new Date(now.getTime() + (46 * 60 * 60 * 1000));
-  const windowEnd = new Date(now.getTime() + (50 * 60 * 60 * 1000));
+  const windowStart = new Date(now.getTime() + (WINDOW_START_HOURS * 60 * 60 * 1000));
+  const windowEnd = new Date(now.getTime() + (WINDOW_END_HOURS * 60 * 60 * 1000));
 
   console.log('Looking for sessions between:');
   console.log('  Start:', windowStart.toISOString());
@@ -187,10 +133,13 @@ async function sendReminders() {
   // Get all registrations
   let rows;
   try {
+    // The tables have different columns (members have member names), so
+    // select the shared ones the reminder email uses.
+    const columns = 'first_name, last_name, email, num_adults, num_children, session';
     const result = await db.exec(`
-      SELECT * FROM general_registrations
+      SELECT ${columns} FROM general_registrations
       UNION ALL
-      SELECT * FROM member_registrations
+      SELECT ${columns} FROM member_registrations
     `);
     if (result.length > 0) {
       const columns = result[0].columns;
@@ -213,7 +162,7 @@ async function sendReminders() {
   let sessionsSkipped = 0;
 
   for (const registration of rows) {
-    const sessionDate = parseSessionDateTime(registration.session);
+    const sessionDate = parseSessionStart(registration.session);
 
     if (!sessionDate) {
       console.log(`Could not parse session date for: ${registration.session}`);
@@ -221,8 +170,13 @@ async function sendReminders() {
       continue;
     }
 
-    // Check if session is within our 46-50 hour window
-    if (sessionDate >= windowStart && sessionDate <= windowEnd) {
+    // Check if session is within our 36-60 hour window
+    if (sessionDate >= windowStart && sessionDate < windowEnd) {
+      if (!registration.email || !String(registration.email).trim()) {
+        console.log(`Skipping ${registration.first_name} ${registration.last_name}: no email address`);
+        continue;
+      }
+
       console.log(`\nSending reminder for session: ${registration.session}`);
       console.log(`  To: ${registration.email} (${registration.first_name} ${registration.last_name})`);
       console.log(`  Session date: ${sessionDate.toISOString()}`);
