@@ -156,6 +156,12 @@ Additional fields:
 - Member First Name
 - Member Last Name
 
+Registration for the Friends and Family session closes 48 hours before it starts
+(read from the session's name on the Sessions admin page). After that, `/member`
+redirects to `/registration-closed`, which tells visitors to call the church office,
+and the server rejects new Friends and Family registrations. Set `EVENT_TIMEZONE`
+(e.g. `America/Chicago`) so the cutoff uses the church's local time.
+
 ## Technologies Used
 
 - Node.js
